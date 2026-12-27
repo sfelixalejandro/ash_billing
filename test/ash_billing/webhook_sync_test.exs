@@ -916,7 +916,11 @@ defmodule AshBilling.WebhookSyncTest do
           domain: Domain
         )
 
-      cancel_timestamp = 1_795_784_969
+      cancel_timestamp =
+        DateTime.utc_now()
+        |> DateTime.add(30, :day)
+        |> DateTime.to_unix()
+
       {:ok, expected_dt} = DateTime.from_unix(cancel_timestamp, :second)
 
       event = %{
@@ -943,13 +947,60 @@ defmodule AshBilling.WebhookSyncTest do
       assert AshBilling.canceling?(sub) == true
     end
 
+    test "returns canceling? false when synced cancel_at timestamp is in the past and cancel_at_period_end is false" do
+      {:ok, _user} =
+        Ash.create(
+          User,
+          %{
+            email: "past_cancel_at@example.com",
+            stripe_customer_id: "cus_past_cancel_at"
+          },
+          domain: Domain
+        )
+
+      past_cancel_timestamp =
+        DateTime.utc_now()
+        |> DateTime.add(-30, :day)
+        |> DateTime.to_unix()
+
+      {:ok, expected_dt} = DateTime.from_unix(past_cancel_timestamp, :second)
+
+      event = %{
+        "id" => "evt_cancel_at_past",
+        "type" => "customer.subscription.updated",
+        "created" => 1_700_000_000,
+        "data" => %{
+          "object" => %{
+            "id" => "sub_past_cancel_1",
+            "customer" => "cus_past_cancel_at",
+            "status" => "active",
+            "cancel_at_period_end" => false,
+            "cancel_at" => past_cancel_timestamp,
+            "items" => %{"data" => [%{"price" => %{"id" => "price_pro"}}]}
+          }
+        }
+      }
+
+      assert {:ok, sub} = WebhookSync.sync_event(event, @opts)
+      assert sub.status == :active
+      assert sub.cancel_at_period_end == false
+      assert sub.cancel_at != nil
+      assert DateTime.compare(sub.cancel_at, expected_dt) == :eq
+      assert AshBilling.canceling?(sub) == false
+    end
+
     test "reconciliation extracts and updates cancel_at timestamp from live provider" do
       stub_name = "cancel_at_reconcile_stub"
       opts = Keyword.put(@opts, :req_options, plug: {Req.Test, stub_name}, retry: false)
       t_unix = 1_735_689_600
       {:ok, t_dt} = DateTime.from_unix(t_unix, :second)
-      cancel_ts = 1_795_784_969
-      {:ok, cancel_dt} = DateTime.from_unix(cancel_ts, :second)
+
+      cancel_timestamp =
+        DateTime.utc_now()
+        |> DateTime.add(30, :day)
+        |> DateTime.to_unix()
+
+      {:ok, cancel_dt} = DateTime.from_unix(cancel_timestamp, :second)
 
       {:ok, user} =
         Ash.create(
@@ -981,7 +1032,7 @@ defmodule AshBilling.WebhookSyncTest do
           "id" => "sub_same_sec_cancel_at",
           "status" => "active",
           "cancel_at_period_end" => false,
-          "cancel_at" => cancel_ts,
+          "cancel_at" => cancel_timestamp,
           "items" => %{"data" => [%{"price" => %{"id" => "price_pro"}}]}
         })
       end)
@@ -997,7 +1048,7 @@ defmodule AshBilling.WebhookSyncTest do
             "customer" => "cus_reconcile_cancel_at",
             "status" => "active",
             "cancel_at_period_end" => false,
-            "cancel_at" => cancel_ts,
+            "cancel_at" => cancel_timestamp,
             "items" => %{"data" => [%{"price" => %{"id" => "price_pro"}}]}
           }
         }
