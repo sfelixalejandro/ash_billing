@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Security
+
+- Refresh the library and example dependency locks to remove advisories reported
+  by `mix hex.audit`, including patched Ash, Plug, Mint, HPAX, Decimal, Postgrex,
+  ash_sql and YAML Elixir. Keep compatible Ecto/Ecto SQL versions together and
+  update the SaaS example to Phoenix 1.7.26. Billing code, public dependency
+  requirements, release version and CI security/coverage gates are unchanged.
+  Applications must update and audit their own dependency locks; this repository's
+  lock does not force existing consumers onto patched transitive dependencies.
+
 ## [0.7.0] - 2026-11-20
 
 ### Added & Changed
