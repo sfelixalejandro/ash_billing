@@ -69,5 +69,12 @@ defmodule AshBilling.Provider do
               opts :: opts()
             ) :: {:ok, map()} | {:error, term()}
 
-  @optional_callbacks [update_quantity: 3]
+  @doc "Return a page of masked payment methods for this customer."
+  @callback list_payment_methods(customer_id(), opts()) :: {:ok, map()} | {:error, term()}
+
+  @doc "Check ownership before setting the default for future invoices."
+  @callback set_default_payment_method(customer_id(), String.t(), opts()) ::
+              :ok | {:error, term()}
+
+  @optional_callbacks [update_quantity: 3, list_payment_methods: 2, set_default_payment_method: 3]
 end

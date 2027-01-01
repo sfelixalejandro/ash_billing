@@ -283,6 +283,47 @@ defmodule AshBilling do
   end
 
   @doc """
+  Lists masked payment methods for an authorized customer.
+
+      AshBilling.list_payment_methods(organization, type: :card)
+
+  Stripe returns one page as `%{data: methods, has_more: boolean}`.
+  Pass the last method ID as `:starting_after` for the next page.
+  Attachment does not establish bank verification or authorization to debit.
+  """
+  def list_payment_methods(customer, opts \\ []) do
+    customer_operation(customer, :list_payment_methods, [], opts)
+  end
+
+  @doc """
+  Sets the invoice default after checking attachment to the authorized customer.
+
+      AshBilling.set_default_payment_method(organization, method_id)
+
+  Subscription overrides remain unchanged. Authorize the customer before calling.
+  """
+  def set_default_payment_method(customer, method_id, opts \\ []) do
+    customer_operation(customer, :set_default_payment_method, [method_id], opts)
+  end
+
+  defp customer_operation(customer, operation, args, opts) do
+    with :ok <- validate_customer_tenant(customer, opts),
+         id when is_binary(id) and id != "" <- resolve_customer_id(customer) do
+      provider = resolve_provider(customer, opts)
+
+      if Code.ensure_loaded?(provider) and
+           function_exported?(provider, operation, length(args) + 2) do
+        apply(provider, operation, [id | args] ++ [opts])
+      else
+        {:error, :unsupported_operation}
+      end
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :no_customer_id}
+    end
+  end
+
+  @doc """
   Creates a billing portal session for a customer to manage subscriptions and payment methods.
 
   ## Options
