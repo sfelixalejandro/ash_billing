@@ -68,6 +68,111 @@ defmodule AshBilling.Providers.Stripe do
   end
 
   @impl true
+  def list_payment_methods(id, opts) do
+    type = Keyword.get(opts, :type, :card)
+    cursor = opts[:starting_after]
+
+    with :ok <- valid_customer(id),
+         true <- type in [:card, :us_bank_account] || {:error, :invalid_type},
+         :ok <- if(is_nil(cursor), do: :ok, else: valid_method(cursor)) do
+      req = build_req(opts)
+      query = [type: Atom.to_string(type)]
+      query = if cursor, do: Keyword.put(query, :starting_after, cursor), else: query
+
+      with {:ok, default} <- invoice_default(req, id),
+           {:ok, %{"data" => items, "has_more" => more}} when is_list(items) and is_boolean(more) <-
+             method_response(
+               Req.get(req, url: "/v1/customers/#{id}/payment_methods", params: query)
+             ),
+           true <- Enum.all?(items, &owned_method?(&1, id, Atom.to_string(type))) do
+        {:ok, %{data: Enum.map(items, &masked_method(&1, default)), has_more: more}}
+      else
+        {:error, _} = error -> error
+        _ -> {:error, :invalid_response}
+      end
+    end
+  end
+
+  @impl true
+  def set_default_payment_method(id, method_id, opts) do
+    with :ok <- valid_customer(id), :ok <- valid_method(method_id) do
+      req = build_req(opts)
+
+      with {:ok, %{"id" => ^method_id, "customer" => ^id, "type" => type}}
+           when type in ["card", "us_bank_account"] <-
+             method_response(Req.get(req, url: "/v1/payment_methods/#{method_id}")),
+           {:ok, default} <- invoice_default(req, id) do
+        if default == method_id do
+          :ok
+        else
+          form = to_form_params(%{invoice_settings: %{default_payment_method: method_id}})
+
+          case method_response(Req.post(req, url: "/v1/customers/#{id}", form: form)) do
+            {:ok, %{"id" => ^id, "invoice_settings" => %{"default_payment_method" => ^method_id}}} ->
+              :ok
+
+            {:error, _} = error ->
+              error
+
+            _ ->
+              {:error, :invalid_response}
+          end
+        end
+      else
+        {:error, _} = error -> error
+        _ -> {:error, :payment_method_not_attached}
+      end
+    end
+  end
+
+  defp valid_customer(id) do
+    if is_binary(id) and Regex.match?(~r/\Acus_[a-zA-Z0-9_]+\z/, id),
+      do: :ok,
+      else: {:error, :invalid_customer_id}
+  end
+
+  defp valid_method(id) do
+    if is_binary(id) and Regex.match?(~r/\Apm_[a-zA-Z0-9_]+\z/, id),
+      do: :ok,
+      else: {:error, :invalid_payment_method_id}
+  end
+
+  defp invoice_default(req, id) do
+    case method_response(Req.get(req, url: "/v1/customers/#{id}")) do
+      {:ok, %{"id" => ^id, "invoice_settings" => %{"default_payment_method" => value}}}
+      when is_nil(value) or is_binary(value) ->
+        {:ok, value}
+
+      {:error, _} = error ->
+        error
+
+      _ ->
+        {:error, :invalid_response}
+    end
+  end
+
+  defp owned_method?(%{"customer" => id, "id" => method, "type" => type} = item, id, type) do
+    valid_method(method) == :ok and is_map(item[type]) and
+      is_binary(item[type]["last4"]) and Regex.match?(~r/\A[0-9]{4}\z/, item[type]["last4"])
+  end
+
+  defp owned_method?(_, _, _), do: false
+
+  defp masked_method(%{"id" => id, "type" => type} = item, default) do
+    %{
+      id: id,
+      type: type,
+      last4: item[type]["last4"],
+      invoice_default?: id == default,
+      verification: :unknown
+    }
+  end
+
+  defp method_response({:ok, %{status: 200, body: body}}), do: {:ok, body}
+  defp method_response({:ok, %{status: status}}), do: {:error, {:provider_error, status}}
+  defp method_response({:error, _}), do: {:error, :provider_unavailable}
+
+  @impl true
   def get_subscription(subscription_id, opts \\ []) do
     with {:ok, path} <- subscription_path(subscription_id) do
       req = build_req(opts)
