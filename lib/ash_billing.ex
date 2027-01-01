@@ -140,7 +140,18 @@ defmodule AshBilling do
     * `:line_items` - Explicit list of line items (e.g. `[%{price: "price_123", quantity: 1}]`).
     * `:success_url` - The URL to redirect to upon success (required).
     * `:cancel_url` - The URL to redirect to if the user cancels (required).
-    * `:mode` - `"subscription"` (default) or `"payment"`.
+    * `:mode` - `"subscription"` (default), `"payment"` or `"setup"`.
+    * `:payment_method_types`, `:currency` - Optional setup Checkout options.
+
+  To save a method for an authorized organization without starting a subscription:
+
+      AshBilling.create_checkout_session(organization, mode: :setup,
+        payment_method_types: ["card", "us_bank_account"], currency: "usd",
+        success_url: success_url, cancel_url: cancel_url)
+
+  Setup requires a saved customer. It does not establish payment, verification
+  or entitlement. Check the SetupIntent and customer before using the method.
+
     * `:provider` - The billing provider module.
   """
   @spec create_checkout_session(struct() | String.t(), keyword()) ::
@@ -149,7 +160,7 @@ defmodule AshBilling do
     mode = Keyword.get(opts, :mode, "subscription")
 
     with :ok <- validate_customer_tenant(record_or_customer_id, opts),
-         {:ok, line_items} <- checkout_line_items(opts),
+         {:ok, line_items} <- checkout_line_items(mode, opts),
          :ok <- validate_checkout(mode, line_items, record_or_customer_id, opts) do
       do_create_checkout_session(
         record_or_customer_id,
@@ -158,7 +169,28 @@ defmodule AshBilling do
     end
   end
 
-  defp checkout_line_items(opts) do
+  defp checkout_line_items(mode, opts) when mode in [:setup, "setup"] do
+    cond do
+      Enum.any?(
+        [:line_items, :price, :quantity, :subscription_data, :payment_intent_data],
+        &Keyword.has_key?(opts, &1)
+      ) ->
+        {:error, :conflicting_setup_options}
+
+      Keyword.has_key?(opts, :payment_method_types) and
+          not valid_methods?(opts[:payment_method_types]) ->
+        {:error, :invalid_payment_method_types}
+
+      Keyword.has_key?(opts, :currency) and
+          not (is_binary(opts[:currency]) and Regex.match?(~r/\A[a-z]{3}\z/, opts[:currency])) ->
+        {:error, :invalid_currency}
+
+      true ->
+        {:ok, []}
+    end
+  end
+
+  defp checkout_line_items(_, opts) do
     case Keyword.get(opts, :line_items) do
       nil ->
         case Keyword.get(opts, :price) do
@@ -177,9 +209,14 @@ defmodule AshBilling do
     end
   end
 
+  defp valid_methods?([_ | _] = methods),
+    do: Enum.all?(methods, &(is_binary(&1) and String.trim(&1) != ""))
+
+  defp valid_methods?(_), do: false
+
   defp validate_checkout(mode, items, record, opts) do
     cond do
-      mode not in [:subscription, "subscription", :payment, "payment"] ->
+      mode not in [:subscription, "subscription", :payment, "payment", :setup, "setup"] ->
         {:error, :invalid_mode}
 
       not is_binary(Keyword.get(opts, :success_url)) or Keyword.get(opts, :success_url) == "" ->
@@ -191,7 +228,8 @@ defmodule AshBilling do
       mode in [:subscription, "subscription"] and length(items) != 1 ->
         {:error, :unsupported_subscription_items}
 
-      mode in [:subscription, "subscription"] and resolve_customer_id(record) in [nil, ""] ->
+      mode in [:subscription, "subscription", :setup, "setup"] and
+          resolve_customer_id(record) in [nil, ""] ->
         {:error, :no_customer_id}
 
       true ->
@@ -235,6 +273,15 @@ defmodule AshBilling do
         cancel_url: Keyword.fetch!(opts, :cancel_url),
         mode: to_string(Keyword.get(opts, :mode, "subscription"))
       }
+      |> then(fn
+        %{mode: "setup"} = p ->
+          p
+          |> Map.delete(:line_items)
+          |> Map.merge(Map.new(Keyword.take(opts, [:currency, :payment_method_types])))
+
+        p ->
+          p
+      end)
       |> then(fn p -> if cust_id, do: Map.put(p, :customer, cust_id), else: p end)
       |> then(fn p ->
         if is_nil(cust_id) and user_email, do: Map.put(p, :customer_email, user_email), else: p
